@@ -1,22 +1,21 @@
 Unicode true
 ManifestDPIAware true
-RequestExecutionLevel user
+RequestExecutionLevel admin
 SetCompressor /SOLID zlib
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
-!define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\VgThumbnail"
-!define TITLE "VgThumbnail · JCD 立体缩略图"
+!define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\VgThumbnailMachine"
+!define TITLE "VgThumbnail · JCD 立体缩略图 (x64 系统版)"
 Name "${TITLE}"
 OutFile "..\dist\VgThumbnail-Setup.exe"
-InstallDir "$LOCALAPPDATA\Programs\VgThumbnail"
-InstallDirRegKey HKCU "${ARP}" "InstallLocation"
-BrandingText "VgThumbnail  0.1.1    /    Windows x64"
-VIProductVersion "0.1.1.0"
+InstallDir "$PROGRAMFILES64\VgThumbnail"
+BrandingText "VgThumbnail  0.1.2    /    Windows x64"
+VIProductVersion "0.1.2.0"
 VIAddVersionKey "ProductName" "VgThumbnail"
-VIAddVersionKey "ProductVersion" "0.1.1"
+VIAddVersionKey "ProductVersion" "0.1.2"
 VIAddVersionKey "FileDescription" "VgThumbnail JCD 立体缩略图安装程序"
-VIAddVersionKey "FileVersion" "0.1.1.0"
+VIAddVersionKey "FileVersion" "0.1.2.0"
 VIAddVersionKey "LegalCopyright" "VgThumbnail contributors"
 !define MUI_ICON "..\target\app.ico"
 !define MUI_UNICON "..\target\app.ico"
@@ -24,16 +23,12 @@ VIAddVersionKey "LegalCopyright" "VgThumbnail contributors"
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "..\target\header.bmp"
 !define MUI_HEADERIMAGE_UNBITMAP "..\target\header.bmp"
-!define MUI_PAGE_HEADER_TEXT "安装 JCD 立体缩略图"
-!define MUI_PAGE_HEADER_SUBTEXT "在 Windows 资源管理器中直接预览首饰模型"
-!define MUI_DIRECTORYPAGE_TEXT_TOP "将为当前用户启用 .jcd 立体缩略图，并在开始菜单添加管理工具。保留原来的双击打开方式。请选择独立安装目录，安装后请勿移动。"
-!insertmacro MUI_PAGE_DIRECTORY
+!define MUI_WELCOMEPAGE_TITLE "安装 JCD 立体缩略图"
+!define MUI_WELCOMEPAGE_TEXT "将为此电脑的所有用户安装 VgThumbnail。需要管理员权限。$\r$\n$\r$\n程序将安装到 $PROGRAMFILES64\VgThumbnail，保留原来的 JCD 双击打开方式。$\r$\n$\r$\n从 0.1.0 或 0.1.1 升级时，建议先在原账户中卸载旧版。"
+!insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "JCD 立体缩略图已安装"
-!define MUI_FINISHPAGE_TEXT "打开存放 JCD 文件的文件夹，选择「查看」中的「大图标」或「超大图标」。$\r$\n$\r$\n首次生成时请稍候。若没有缩略图，请打开管理工具，点击「检测与修复」。"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\VgThumbnail.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "打开缩略图管理工具"
-!define MUI_FINISHPAGE_RUN_NOTCHECKED
+!define MUI_FINISHPAGE_TEXT "在资源管理器中选择「大图标」或「超大图标」并按 F5。$\r$\n$\r$\n如仍无图，请在日常使用的账户中打开「开始 → VgThumbnail (x64) → 检测与修复」。如有旧版注册，请按提示清理。"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -41,7 +36,14 @@ VIAddVersionKey "LegalCopyright" "VgThumbnail contributors"
 
 Function .onInit
     SetRegView 64
-    SetShellVarContext current
+    SetShellVarContext all
+    UserInfo::GetAccountType
+    Pop $0
+    StrCmp $0 "Admin" adminok
+    MessageBox MB_OK|MB_ICONSTOP "安装需要管理员权限，请使用管理员凭据。" /SD IDOK
+    SetErrorLevel 5
+    Abort
+adminok:
     ${IfNot} ${RunningX64}
         MessageBox MB_OK|MB_ICONSTOP "此安装包需要 64 位 Windows。" /SD IDOK
         SetErrorLevel 2
@@ -57,11 +59,18 @@ FunctionEnd
 
 Section "JCD"
     SetRegView 64
-    SetShellVarContext current
-    ReadRegStr $0 HKCU "${ARP}" "InstallLocation"
+    SetShellVarContext all
+    ; Never take the executable location from /D, user preferences or a registry value.
+    StrCpy $INSTDIR "$PROGRAMFILES64\VgThumbnail"
+    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR")i.r3'
+    IntCmp $3 -1 pathok
+    IntOp $3 $3 & 0x400
+    IntCmp $3 0 pathok occupied occupied
+pathok:
+    ReadRegStr $0 HKLM "${ARP}" "InstallLocation"
     StrCmp $0 "" fresh
     StrCmp $0 "$INSTDIR" stage
-    MessageBox MB_OK|MB_ICONSTOP "请使用原安装目录，或先卸载已安装的版本。" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "系统安装目录不匹配，请先卸载已安装的系统版。" /SD IDOK
     SetErrorLevel 3
     Abort
 fresh:
@@ -70,7 +79,7 @@ fresh:
     IfFileExists "$INSTDIR\VgThumbnail-notices.txt" occupied
     IfFileExists "$INSTDIR\Uninstall.exe" occupied stage
 occupied:
-    MessageBox MB_OK|MB_ICONSTOP "此目录已包含同名文件，请改用独立的空目录。" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "系统安装目录包含同名文件或链接。已保留原有文件，请检查安装目录。" /SD IDOK
     SetErrorLevel 3
     Abort
 stage:
@@ -90,7 +99,7 @@ copy:
     IfErrors failed
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     IfErrors failed
-    DetailPrint "正在注册当前用户的 JCD 缩略图…"
+    DetailPrint "正在为所有用户注册 JCD 缩略图…"
     ExecWait '"$INSTDIR\VgThumbnail.exe" --install' $1
     IfErrors failed
     StrCmp $1 0 registered failed
@@ -104,7 +113,7 @@ failed:
 rollback:
     Rename "$INSTDIR\VgThumbnail.previous" "$INSTDIR\VgThumbnail.exe"
 stop:
-    MessageBox MB_OK|MB_ICONSTOP "安装失败。请检查目录写入权限和当前用户的 .jcd 缩略图关联。" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "安装失败。请检查管理员权限、安装目录和系统的 .jcd 缩略图关联。" /SD IDOK
     SetErrorLevel 4
     Abort
 locked:
@@ -113,31 +122,24 @@ locked:
     Abort
 registered:
     Delete "$INSTDIR\VgThumbnail.previous"
-    DetailPrint "正在使用示例模型检测 Windows 缩略图…"
-    ClearErrors
-    ExecWait '"$INSTDIR\VgThumbnail.exe" --diagnose' $2
-    IfErrors checkfailed
-    StrCmp $2 0 checkdone
-checkfailed:
-    DetailPrint "安装已完成，缩略图检测未通过。请打开管理工具的“检测与修复”。"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "安装已完成，但当前账户的缩略图检测未通过。请在管理工具中点击“检测与修复”。" /SD IDOK
-checkdone:
-    CreateShortcut "$SMPROGRAMS\VgThumbnail.lnk" "$INSTDIR\VgThumbnail.exe"
-    WriteRegStr HKCU "${ARP}" "DisplayName" "${TITLE}"
-    WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\VgThumbnail.exe,0"
-    WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
-    WriteRegStr HKCU "${ARP}" "Publisher" "VgThumbnail"
-    WriteRegStr HKCU "${ARP}" "DisplayVersion" "0.1.1"
-    WriteRegStr HKCU "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-    WriteRegStr HKCU "${ARP}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
-    WriteRegDWORD HKCU "${ARP}" "NoModify" 1
-    WriteRegDWORD HKCU "${ARP}" "NoRepair" 1
+    ; Shell activation belongs to the interactive user's context, never the admin installer.
+    CreateShortcut "$SMPROGRAMS\VgThumbnail (x64).lnk" "$INSTDIR\VgThumbnail.exe"
+    WriteRegStr HKLM "${ARP}" "DisplayName" "${TITLE}"
+    WriteRegStr HKLM "${ARP}" "DisplayIcon" "$INSTDIR\VgThumbnail.exe,0"
+    WriteRegStr HKLM "${ARP}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKLM "${ARP}" "Publisher" "VgThumbnail"
+    WriteRegStr HKLM "${ARP}" "DisplayVersion" "0.1.2"
+    WriteRegStr HKLM "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+    WriteRegStr HKLM "${ARP}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+    WriteRegDWORD HKLM "${ARP}" "NoModify" 1
+    WriteRegDWORD HKLM "${ARP}" "NoRepair" 1
 SectionEnd
 
 Section "Uninstall"
     SetRegView 64
-    SetShellVarContext current
-    ReadRegStr $0 HKCU "${ARP}" "InstallLocation"
+    SetShellVarContext all
+    ReadRegStr $0 HKLM "${ARP}" "InstallLocation"
+    StrCmp "$INSTDIR" "$PROGRAMFILES64\VgThumbnail" 0 unfailed
     StrCmp "$INSTDIR" "$0" 0 unfailed
     ClearErrors
     ExecWait '"$INSTDIR\VgThumbnail.exe" --uninstall' $1
@@ -148,8 +150,8 @@ Section "Uninstall"
     IfErrors unfailed
     Delete "$INSTDIR\VgThumbnail-LICENSE.txt"
     Delete "$INSTDIR\VgThumbnail-notices.txt"
-    Delete "$SMPROGRAMS\VgThumbnail.lnk"
-    DeleteRegKey HKCU "${ARP}"
+    Delete "$SMPROGRAMS\VgThumbnail (x64).lnk"
+    DeleteRegKey HKLM "${ARP}"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR\runtime"
     RMDir "$INSTDIR"

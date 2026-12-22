@@ -87,7 +87,7 @@ namespace VgThumbnail
 
             var divider = new Panel { Bounds = new Rectangle(30, 395, 632, 1), BackColor = Edge };
             Controls.Add(divider);
-            AddText("仅当前用户  ·  保留原来的双击打开方式", 29, 398, 434, 37, 12, Muted, false);
+            AddText("所有用户  ·  保留原来的双击打开方式", 29, 398, 434, 37, 12, Muted, false);
             var version = AddText("VgThumbnail   " + GetType().Assembly.GetName().Version.ToString(3), 471, 398, 191, 37, 12, Muted, false);
             version.TextAlign = ContentAlignment.MiddleRight;
             UpdateState();
@@ -96,7 +96,10 @@ namespace VgThumbnail
             preview.Click += delegate { Open(); };
             change.Click += delegate
             {
-                try { Integration.Change(!Integration.Managed); }
+                bool enable = !Integration.Managed;
+                if (MessageBox.Show(this, (enable ? "启用" : "停用") + " JCD 缩略图需要管理员权限，并会影响这台电脑上的所有用户。继续吗？",
+                    "系统缩略图", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                try { Integration.RequestChange(enable); }
                 catch (Exception ex) { Warn(ex.Message); }
                 UpdateState();
             };
@@ -147,16 +150,18 @@ namespace VgThumbnail
         }
         void UpdateState()
         {
-            bool active = Integration.Current;
+            bool legacy = Integration.HasLegacy;
+            bool active = Integration.Current && !legacy;
             bool managed = Integration.Managed;
             bool icons = Integration.IconsOnly;
             state.ForeColor = active && !icons ? Color.FromArgb(12, 126, 90) : Muted;
             state.Text = active ? (icons ? "●  系统仅显示图标" : "●  已启用") : (managed ? "●  待修复" : "○  未启用");
             description.Text = icons ? "请在文件夹选项的“查看”中取消勾选“始终显示图标，从不显示缩略图”。"
+                : legacy && managed ? "检测到当前账户的旧版用户注册。请点击上方“检测与修复”处理旧版关联。"
                 : active ? "打开存放 JCD 的文件夹，在“查看”中选择“大图标”或“超大图标”。首次加载后可按 F5 刷新。"
-                : managed ? "当前账户的缩略图组件或关联不完整。请点击上方“检测与修复”。"
+                : managed ? "系统的缩略图组件或关联不完整。请点击上方“检测与修复”。"
                 : "安装后，在文件夹中选择“大图标”或“超大图标”，就能直接看见模型的立体图。";
-            change.Text = managed ? "停用缩略图" : "启用缩略图";
+            change.Text = managed ? "停用缩略图（管理员）" : "启用缩略图（管理员）";
             choose.Top = (managed ? 218 : 272) * ClientSize.Height / 438;
             change.Top = (managed ? 272 : 218) * ClientSize.Height / 438;
             Style(change, !managed);

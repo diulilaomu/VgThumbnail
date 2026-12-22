@@ -108,7 +108,7 @@ namespace VgThumbnail
 
         internal static Bitmap RenderBytes(byte[] bytes, int side)
         {
-            Extract();
+            if (!Matches()) throw new InvalidDataException("缩略图组件缺失或损坏，请打开“检测与修复”。");
             var handle = LoadLibraryEx(Library, IntPtr.Zero, 0x800);
             if (handle == IntPtr.Zero) throw new Win32Exception();
             byte[] bgra = new byte[side * side * 4];
@@ -142,180 +142,103 @@ namespace VgThumbnail
         }
     }
 
+
     internal static class Integration
     {
         internal const string Id = "{68C3F661-0D2F-4713-9BAC-D5B3972A1D81}";
-        const string Suffix = @"\ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}";
-        const string Classes = @"Software\Classes\";
-        const string Class = Classes + @"CLSID\" + Id;
-        const string Server = Class + @"\InprocServer32";
-        const string Owner = "VgThumbnail.JCD.v1";
-        const string Extension = Classes + ".jcd";
-        const string SystemExtension = Classes + @"SystemFileAssociations\.jcd";
-        const string Handler = Extension + Suffix;
-        const string Fallback = SystemExtension + Suffix;
-        static readonly RegistryKey User = Registry.CurrentUser;
+        const string Advanced = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+        static readonly Registration Machine = new Registration(Registry.LocalMachine, "VgThumbnail.Machine.v1", Payload.Library);
+        static readonly Registration OldUser = new Registration(Registry.CurrentUser, "VgThumbnail.JCD.v1", null);
 
-        [DllImport("shell32.dll")]
-        static extern void SHChangeNotify(uint eventId, uint flags, IntPtr item1, IntPtr item2);
-
-        static string Value(string key, string name = "")
+        internal static bool Managed { get { return Machine.Managed; } }
+        internal static bool DirectBinding { get { return Machine.DirectBinding; } }
+        internal static bool AlternateBinding { get { return Machine.AlternateBinding; } }
+        internal static bool ServerReady { get { return Machine.ServerReady; } }
+        internal static bool Current { get { return Machine.Current; } }
+        internal static bool HasLegacy { get { return OldUser.Managed; } }
+        internal static bool Administrator
         {
-            using (var k = User.OpenSubKey(key))
-                return k == null ? null : k.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
-        }
-        static bool Same(string a, string b) { return String.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
-        static bool Exists(string path) { using (var k = User.OpenSubKey(path)) return k != null; }
-        static void DeleteEmpty(string path)
-        {
-            using (var k = User.OpenSubKey(path))
-                if (k == null || k.ValueCount != 0 || k.SubKeyCount != 0) return;
-            User.DeleteSubKey(path, false);
+            get
+            {
+                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                    return new System.Security.Principal.WindowsPrincipal(identity)
+                        .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            }
         }
 
-        internal static bool Managed { get { return Value(Class, "Owner") == Owner; } }
-        internal static bool DirectBinding { get { return Same(Value(Handler), Id); } }
-        internal static bool AlternateBinding { get { return Same(Value(Fallback), Id); } }
-        internal static bool ServerReady
-        {
-            get { return Same(Value(Server), Payload.Library) && Same(Value(Server, "ThreadingModel"), "Apartment")
-                      && File.Exists(Payload.Library); }
-        }
-        internal static bool Current { get { return Managed && DirectBinding && AlternateBinding && ServerReady; } }
         internal static bool IconsOnly
         {
             get
             {
-                using (var key = User.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"))
+                using (var key = Registry.CurrentUser.OpenSubKey(Advanced))
                     return key != null && Equals(key.GetValue("IconsOnly"), 1);
             }
         }
 
-        // Keep the v0.1.0 backup names for the primary binding. SystemFileAssociations
-        // provides an extension-specific fallback when the opening app changes.
-        static string ReadBinding(string path)
+        [DllImport("shell32.dll")]
+        static extern void SHChangeNotify(uint eventId, uint flags, IntPtr item1, IntPtr item2);
+        static void NotifyChanged() { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); }
+
+        internal static void EnableThumbnails()
         {
-            using (var k = User.OpenSubKey(path))
+            using (var k = Registry.CurrentUser.OpenSubKey(Advanced, true))
+                if (k != null && Equals(k.GetValue("IconsOnly"), 1)) k.SetValue("IconsOnly", 0, RegistryValueKind.DWord);
+            NotifyChanged();
+        }
+
+        // Run in the affected user's session. Never execute or delete a program
+        // referenced by the legacy per-user registry while elevated.
+        internal static void ReleaseLegacy()
+        {
+            if (!Current || !OldUser.Managed) return;
+            OldUser.Uninstall();
+            NotifyChanged();
+        }
+
+        static string ProtectedManager()
+        {
+            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VgThumbnail");
+            string exe = Path.Combine(directory, "VgThumbnail.exe");
+            if (!Environment.Is64BitProcess || !String.Equals(Assembly.GetExecutingAssembly().Location, exe, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请用管理员安装包安装到系统程序目录，然后从开始菜单打开 VgThumbnail。");
+            foreach (string path in new[] { directory, exe, Payload.Folder })
+                if ((Directory.Exists(path) || File.Exists(path)) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("安装路径含有重解析点，已停止系统注册。");
+            return exe;
+        }
+
+        // A limited UI requests elevation only after confirmation. The elevated
+        // child accepts a fixed operation, never a DLL path supplied by the caller.
+        internal static void RequestChange(bool enable)
+        {
+            string exe = ProtectedManager();
+            if (Administrator) { Change(enable); return; }
+            var start = new System.Diagnostics.ProcessStartInfo(exe, enable ? "--install" : "--disable")
             {
-                if (k == null || k.GetValue("", null, RegistryValueOptions.DoNotExpandEnvironmentNames) == null) return null;
-                if (k.GetValueKind("") != RegistryValueKind.String)
-                    throw new InvalidOperationException("缩略图关联的格式未知，已保留原值。");
-                return (string)k.GetValue("");
-            }
-        }
-
-        static void Backup(RegistryKey key, string ext, string prefix, string original)
-        {
-            if (original != null && !Same(original, Id)) key.SetValue(prefix + "Previous", original);
-            if (!Exists(ext)) key.SetValue(prefix + "NewExtension", "1");
-            if (!Exists(ext + @"\ShellEx")) key.SetValue(prefix + "NewShell", "1");
-            if (!Exists(ext + Suffix)) key.SetValue(prefix + "NewHandler", "1");
-        }
-
-        static void Restore(string ext, string prefix)
-        {
-            string path = ext + Suffix;
-            if (Same(Value(path), Id)) SetBinding(path, Value(Class, prefix + "Previous"));
-            if (Value(Class, prefix + "NewHandler") == "1") DeleteEmpty(path);
-            if (Value(Class, prefix + "NewShell") == "1") DeleteEmpty(ext + @"\ShellEx");
-            if (Value(Class, prefix + "NewExtension") == "1") DeleteEmpty(ext);
-        }
-
-        static void SetBinding(string path, string value)
-        {
-            if (value == null)
-            {
-                using (var k = User.OpenSubKey(path, true)) if (k != null) k.DeleteValue("", false);
-            }
-            else using (var k = User.CreateSubKey(path)) k.SetValue("", value);
-        }
-
-        static void Install()
-        {
-            Payload.Extract(true);
-            string direct = ReadBinding(Handler), alternate = ReadBinding(Fallback);
-            bool first = !Managed;
-            bool hasAlternate = Value(Class, "AlternateRecorded") == "1";
-            if (first && Exists(Class))
-                throw new InvalidOperationException("组件注册信息归属不明，已保留原值。");
-            // Repair missing values, but never override a later provider choice.
-            if (!first && ((!String.IsNullOrEmpty(direct) && !Same(direct, Id)) ||
-                (hasAlternate && !String.IsNullOrEmpty(alternate) && !Same(alternate, Id))))
-                throw new InvalidOperationException("其他程序已接管缩略图。已保留它的设置。如需切换，请先停用本工具，再重新启用。");
-            string previousDll = Value(Server);
+                Verb = "runas", UseShellExecute = true, WorkingDirectory = Environment.SystemDirectory
+            };
             try
             {
-                using (var key = User.CreateSubKey(Class))
+                using (var p = System.Diagnostics.Process.Start(start))
                 {
-                    if (first)
-                    {
-                        Backup(key, Extension, "", direct);
-                        key.SetValue("", "VgThumbnail JCD 3D");
-                        key.SetValue("Owner", Owner);
-                    }
-                    if (!hasAlternate)
-                    {
-                        Backup(key, SystemExtension, "Alt", alternate);
-                        if (!Exists(Classes + "SystemFileAssociations")) key.SetValue("NewSystemRoot", "1");
-                        key.SetValue("AlternateRecorded", "1");
-                    }
+                    if (p == null) throw new InvalidOperationException("无法启动管理员操作。");
+                    p.WaitForExit();
+                    if (p.ExitCode != 0)
+                        throw new InvalidOperationException("系统注册未完成，请检查管理员权限、安装目录和其他缩略图程序的关联。");
                 }
-                using (var k = User.CreateSubKey(Server))
-                {
-                    k.SetValue("", Payload.Library);
-                    k.SetValue("ThreadingModel", "Apartment");
-                }
-                SetBinding(Handler, Id);
-                SetBinding(Fallback, Id);
-                if (!Current) throw new IOException("无法确认注册状态。");
             }
-            catch
+            catch (Win32Exception e)
             {
-                if (first) Uninstall();
-                else
-                {
-                    if (Same(Value(Handler), Id)) SetBinding(Handler, direct);
-                    if (Same(Value(Fallback), Id)) SetBinding(Fallback, alternate);
-                    if (previousDll != null) SetBinding(Server, previousDll);
-                }
+                if (e.NativeErrorCode == 1223) throw new InvalidOperationException("已取消管理员授权。");
                 throw;
             }
         }
 
-        static void Uninstall()
+        internal static void Change(bool install, bool remove = false)
         {
-            if (!Managed) return;
-            Restore(Extension, "");
-            if (Value(Class, "AlternateRecorded") == "1")
-            {
-                Restore(SystemExtension, "Alt");
-                if (Value(Class, "NewSystemRoot") == "1") DeleteEmpty(Classes + "SystemFileAssociations");
-            }
-            using (var k = User.OpenSubKey(Server, true))
-            {
-                if (k != null) { k.DeleteValue("", false); k.DeleteValue("ThreadingModel", false); }
-            }
-            DeleteEmpty(Server);
-            using (var k = User.OpenSubKey(Class, true))
-                foreach (var name in new[]{"", "Previous", "NewExtension", "NewShell", "NewHandler",
-                                "AltPrevious", "AltNewExtension", "AltNewShell", "AltNewHandler",
-                                "NewSystemRoot", "AlternateRecorded", "Owner"})
-                    k.DeleteValue(name, false);
-            DeleteEmpty(Class);
-            Payload.RemoveIfUnused();
-        }
-
-        // Called only after the user confirms the system-wide display effect.
-        internal static void EnableThumbnails()
-        {
-            using (var k = User.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", true))
-                if (k != null && Equals(k.GetValue("IconsOnly"), 1)) k.SetValue("IconsOnly", 0, RegistryValueKind.DWord);
-            SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
-        }
-
-        internal static void Change(bool install)
-        {
-            using (var mutex = new Mutex(false, @"Local\VgThumbnail-" + Id))
+            if (!Administrator) throw new UnauthorizedAccessException("此操作需要管理员权限。");
+            ProtectedManager();
+            using (var mutex = new Mutex(false, @"Global\VgThumbnail-" + Id))
             {
                 try
                 {
@@ -324,8 +247,17 @@ namespace VgThumbnail
                 catch (AbandonedMutexException) { }
                 try
                 {
-                    if (install) Install(); else Uninstall();
-                    SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+                    if (install)
+                    {
+                        Payload.Extract(true);
+                        Machine.Install();
+                    }
+                    else
+                    {
+                        Machine.Uninstall();
+                        if (remove) Payload.RemoveIfUnused();
+                    }
+                    NotifyChanged();
                 }
                 finally { mutex.ReleaseMutex(); }
             }

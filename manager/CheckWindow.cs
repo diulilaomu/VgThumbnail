@@ -34,7 +34,7 @@ namespace VgThumbnail
             details = new TextBox { Bounds = new Rectangle(26, 71, 475, 307), ReadOnly = true, Multiline = true,
                 BackColor = Color.FromArgb(245, 248, 253), ForeColor = ForeColor, BorderStyle = BorderStyle.FixedSingle,
                 ScrollBars = ScrollBars.Vertical, WordWrap = true, TabStop = false };
-            action = new Button { Bounds = new Rectangle(23, 394, 185, 42), Text = "修复并复检",
+            action = new Button { Bounds = new Rectangle(23, 394, 185, 42), Text = "正在检测",
                 ForeColor = Color.White, BackColor = Color.FromArgb(25, 90, 203), FlatStyle = FlatStyle.Flat };
             action.FlatAppearance.BorderSize = 0;
             copy = new Button { Bounds = new Rectangle(222, 394, 150, 42), Text = "复制检测结果", FlatStyle = FlatStyle.Flat };
@@ -55,7 +55,17 @@ namespace VgThumbnail
                         "文件夹设置", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                     Run(2);
                 }
-                else Run(last != null && last.Status != 0 && !last.Policy ? 1 : 0);
+                else if (last != null && last.Status == 17)
+                {
+                    if (MessageBox.Show(this, "仅清理此账户中由旧版 VgThumbnail 保存的缩略图注册。旧版文件可稍后通过“已安装的应用”卸载。继续吗？",
+                        "清理旧版关联", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Run(3);
+                }
+                else if (last != null && last.CanRepair)
+                {
+                    if (MessageBox.Show(this, "修复需要管理员权限，会重新为所有用户注册 JCD 缩略图。继续吗？",
+                        "管理员修复", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Run(1);
+                }
+                else Run(0);
             };
             Shown += delegate { Run(0); };
             CancelButton = close;
@@ -74,7 +84,8 @@ namespace VgThumbnail
             {
                 var result = await Task.Run(() =>
                 {
-                    if (operation == 1) Integration.Change(true);
+                    if (operation == 1) Integration.RequestChange(true);
+                    if (operation == 3) Integration.ReleaseLegacy();
                     if (operation == 2) Integration.EnableThumbnails();
                     return Diagnostics.Run();
                 });
@@ -88,7 +99,7 @@ namespace VgThumbnail
                 details.Select(0, 0);
                 details.ScrollToCaret();
                 action.Text = result.Status == 14 ? "开启系统缩略图" :
-                    result.Status == 0 || result.Policy ? "重新检测" : "修复并复检";
+                    result.Status == 17 ? "清理旧版关联" : result.CanRepair ? "管理员修复" : "重新检测";
             }
             catch (Exception ex)
             {

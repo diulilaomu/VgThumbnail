@@ -18,6 +18,7 @@ namespace VgThumbnail
         internal bool IconsOnly;
         internal bool Policy;
 
+        const int ClassNotRegistered = unchecked((int)0x80040154);
         const int EmptyBitmap = unchecked((int)0x8007000D);
         const int TimedOut = unchecked((int)0x800705B4);
         const string ExplorerPolicy = @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
@@ -83,6 +84,11 @@ namespace VgThumbnail
         {
             if (path.IndexOf('"') != -1) return 64;
             var args = (refresh ? "--refresh" : "--shell-probe") + " \"" + Path.GetFullPath(path) + "\"";
+            return Worker(args);
+        }
+
+        static int Worker(string args)
+        {
             var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, args)
             {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
@@ -104,6 +110,21 @@ namespace VgThumbnail
         static string Code(int hr) { return "0x" + unchecked((uint)hr).ToString("X8"); }
         static string Yes(bool value) { return value ? "正常" : "缺失或不匹配"; }
 
+        static string Uac()
+        {
+            try
+            {
+                using (var k = Registry.LocalMachine.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Policies\System"))
+                {
+                    object value = k == null ? null : k.GetValue("EnableLUA");
+                    return Equals(value, 1) ? "开启" : Equals(value, 0) ? "关闭" : "未知";
+                }
+            }
+            catch (Exception) { return "未知"; }
+        }
+
+        static string Outcome(int hr) { return hr == 0 ? "成功" : "失败  " + Code(hr); }
+
         internal static Diagnostics Run()
         {
             var result = new Diagnostics();
@@ -113,11 +134,14 @@ namespace VgThumbnail
             {
                 text.Append("  ·  Windows ").Append(WindowsBuild()).AppendLine("  ·  x64");
                 bool registered = Integration.Current;
+                bool legacy = Integration.HasLegacy;
+                text.AppendLine("当前权限          " + (Integration.Administrator ? "管理员" : "普通用户") + "  ·  UAC " + Uac());
                 bool blocked = Blocked(Registry.CurrentUser) || Blocked(Registry.LocalMachine);
                 result.IconsOnly = Integration.IconsOnly;
                 result.Policy = blocked || Restriction("DisableThumbnails");
                 bool network = Restriction("DisableThumbnailsOnNetworkFolders");
-                text.AppendLine("当前用户注册    " + Yes(Integration.Managed));
+                text.AppendLine("系统注册          " + Yes(Integration.Managed));
+                if (legacy) text.AppendLine("旧版用户注册    已检测到");
                 text.AppendLine("组件路径          " + Yes(Integration.ServerReady));
                 text.AppendLine("JCD 缩略图关联  " + Yes(Integration.DirectBinding));
                 text.AppendLine("系统备用关联    " + Yes(Integration.AlternateBinding));
@@ -135,27 +159,31 @@ namespace VgThumbnail
                 int shell;
                 try { shell = CheckWindows(bytes); }
                 catch (Exception e) { shell = e.GetBaseException().HResult; }
-                text.AppendLine("Windows 取图    " + (shell == 0 ? "成功" : "失败  " + Code(shell)));
+                text.AppendLine("Windows 取图    " + Outcome(shell));
+                int provider = 0, cache = 0;
+                if (shell != 0 && !result.Policy)
+                {
+                    cache = Worker("--probe-cache");
+                    text.AppendLine("系统缓存 COM   " + Outcome(cache));
+                    if (registered && !legacy && direct == 0)
+                    {
+                        provider = Worker("--probe-provider");
+                        text.AppendLine("插件 COM         " + Outcome(provider));
+                    }
+                }
 
-                if (direct != 0)
-                    result.Set(11, "本地渲染组件未能运行", "点击“修复并复检”，还原损坏的组件。若仍失败，请检查安装目录的权限或重新安装。");
-                else if (result.Policy)
+                if (result.Policy)
                     result.Set(12, "系统策略限制缩略图", "请联系电脑管理员检查缩略图和扩展策略。本工具不会更改系统策略。");
                 else if (!registered)
-                    result.Set(13, "当前用户的注册不完整", "点击“修复并复检”，为当前 Windows 账户重新启用 JCD 缩略图。");
+                    result.Set(13, "系统注册不完整", "点击“管理员修复”，为所有用户恢复 JCD 缩略图。如果还没有安装系统版，请运行新版安装包。");
+                else if (direct != 0)
+                    result.Set(11, "本地渲染组件未能运行", "点击“管理员修复”，还原损坏的组件。若仍失败，请检查安装目录或重新安装。");
+                else if (legacy)
+                    result.Set(17, "检测到旧版用户注册", "请先卸载当前账户的 0.1.0 或 0.1.1，或点击“清理旧版关联”移除旧版注册。此操作保留系统版和原文件。");
                 else if (result.IconsOnly)
                     result.Set(14, "Windows 仅显示图标", "在文件夹选项的“查看”中取消“始终显示图标，从不显示缩略图”，然后刷新文件夹。");
                 else if (shell != 0)
-                {
-                    bool uacOff = !Enabled(Registry.LocalMachine, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA");
-                    text.AppendLine("用户账户控制    " + (uacOff ? "关闭或未知" : "开启"));
-                    string tip = uacOff ? "请用普通用户权限打开管理工具和资源管理器。管理员模式可能忽略当前用户的扩展注册。"
-                        : shell == TimedOut || shell == unchecked((int)0x8004B201) ? "Windows 取图超时，请稍后重试。"
-                        : shell == unchecked((int)0x8004B202) ? "Windows 缩略图宿主不可用，请重新登录后再试。"
-                        : shell == unchecked((int)0x8004B206) ? "Windows 阻止了缩略图提取，请联系管理员确认扩展策略。"
-                        : "点击“修复并复检”。若仍失败，请复制检测结果，注明 Windows 版本和文件所在位置。";
-                    result.Set(15, "本地渲染成功，系统取图失败", tip);
-                }
+                    result.ShellError(shell, provider, cache);
                 else result.Set(0, "本地渲染和系统取图正常", network ? "系统策略限制了共享盘缩略图，请在本地文件夹查看。"
                         : "打开“大图标”视图并按 F5。若仍无图，把 JCD 拖入管理窗口，点击“刷新此文件的缩略图”。");
             }
@@ -167,6 +195,27 @@ namespace VgThumbnail
             result.Report = text.AppendLine().Append(result.Advice).ToString();
             return result;
         }
+
+        internal void ShellError(int shell, int provider, int cache)
+        {
+            if (cache != 0)
+                Set(18, cache == ClassNotRegistered ? "Windows 缩略图缓存类未注册" : "Windows 缩略图缓存不可用",
+                    "请把检测结果交给电脑管理员检查 Windows 缩略图缓存组件。重复注册 JCD 插件无法修复该系统组件。");
+            else if (provider == ClassNotRegistered)
+                Set(19, "JCD 插件的 COM 类未注册", "请点击“管理员修复”重新注册 x64 系统组件，然后在日常使用的账户中复检。");
+            else if (shell == ClassNotRegistered && provider == 0)
+                Set(20, "Windows 取图报告类未注册", "插件与缓存均可单独加载。请重新登录后再试，若仍失败请复制检测结果，检查资源管理器的缩略图宿主和文件关联。");
+            else
+            {
+                string tip = shell == TimedOut || shell == unchecked((int)0x8004B201) ? "Windows 取图超时，请稍后重试。"
+                    : shell == unchecked((int)0x8004B202) ? "Windows 缩略图宿主不可用，请重新登录后再试。"
+                    : shell == unchecked((int)0x8004B206) ? "Windows 阻止了缩略图提取，请联系管理员确认扩展策略。"
+                    : "若修复后仍失败，请复制检测结果，注明文件在本地还是共享盘。";
+                Set(15, "本地渲染成功，系统取图失败", tip);
+            }
+        }
+
+        internal bool CanRepair { get { return Status == 11 || Status == 13 || Status == 15 || Status == 19; } }
 
         static byte[] Fixture()
         {

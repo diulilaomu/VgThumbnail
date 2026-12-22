@@ -6,8 +6,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("VgThumbnail")]
 [assembly: AssemblyDescription("JCD 立体缩略图")]
-[assembly: AssemblyVersion("0.1.1.0")]
-[assembly: AssemblyFileVersion("0.1.1.0")]
+[assembly: AssemblyVersion("0.1.2.0")]
+[assembly: AssemblyFileVersion("0.1.2.0")]
 
 namespace VgThumbnail
 {
@@ -24,6 +24,8 @@ namespace VgThumbnail
                 {
                     switch (args[0])
                     {
+                        case "--probe-provider": return MachineSupport.Probe(false);
+                        case "--probe-cache": return MachineSupport.Probe(true);
                         case "--repair":
                         case "--diagnose":
                             if (args[0] == "--repair") Integration.Change(true);
@@ -32,7 +34,8 @@ namespace VgThumbnail
                                 writer.WriteLine(report.Heading + Environment.NewLine + report.Report);
                             return report.Status;
                         case "--install": Integration.Change(true); return 0;
-                        case "--uninstall": Integration.Change(false); return 0;
+                        case "--disable": Integration.Change(false); return 0;
+                        case "--uninstall": Integration.Change(false, true); return 0;
                         case "--status": return Integration.Current ? 0 : (Integration.Managed ? 2 : 1);
                     }
                 }
@@ -56,7 +59,7 @@ namespace VgThumbnail
                 if (args.Length == 0)
                     MessageBox.Show(e.Message, "VgThumbnail", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 else Console.Error.WriteLine(e.Message);
-                return 3;
+                return e is UnauthorizedAccessException ? 5 : 3;
             }
         }
     }
