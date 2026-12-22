@@ -11,7 +11,7 @@ if ([IO.Path]::GetExtension($source) -ine '.jcd') { throw 'Expected .jcd' }
 if ([IO.Path]::GetExtension($OutputFile) -ine '.png' -or (Test-Path -LiteralPath $OutputFile)) { throw 'Choose a new PNG file.' }
 Add-Type -AssemblyName System.Drawing
 if (-not ('VgShellCheck' -as [type])) {
-    Add-Type -Path (Join-Path $PSScriptRoot 'ShellCheck.cs')
+    Add-Type -Path (Join-Path $PSScriptRoot '../manager/ShellCheck.cs')
 }
 $w=0
 $h=0

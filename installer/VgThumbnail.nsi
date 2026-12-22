@@ -11,12 +11,12 @@ Name "${TITLE}"
 OutFile "..\dist\VgThumbnail-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\VgThumbnail"
 InstallDirRegKey HKCU "${ARP}" "InstallLocation"
-BrandingText "VgThumbnail  0.1.0    /    Windows x64"
-VIProductVersion "0.1.0.0"
+BrandingText "VgThumbnail  0.1.1    /    Windows x64"
+VIProductVersion "0.1.1.0"
 VIAddVersionKey "ProductName" "VgThumbnail"
-VIAddVersionKey "ProductVersion" "0.1.0"
+VIAddVersionKey "ProductVersion" "0.1.1"
 VIAddVersionKey "FileDescription" "VgThumbnail JCD 立体缩略图安装程序"
-VIAddVersionKey "FileVersion" "0.1.0.0"
+VIAddVersionKey "FileVersion" "0.1.1.0"
 VIAddVersionKey "LegalCopyright" "VgThumbnail contributors"
 !define MUI_ICON "..\target\app.ico"
 !define MUI_UNICON "..\target\app.ico"
@@ -29,8 +29,8 @@ VIAddVersionKey "LegalCopyright" "VgThumbnail contributors"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "将为当前用户启用 .jcd 立体缩略图，并在开始菜单添加管理工具。保留原来的双击打开方式。请选择独立安装目录，安装后请勿移动。"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TITLE "已启用 JCD 立体缩略图"
-!define MUI_FINISHPAGE_TEXT "打开存放 JCD 文件的文件夹，选择「查看」中的「大图标」或「超大图标」。$\r$\n$\r$\n首次生成时请稍候。如未显示，请按 F5 刷新，检查文件夹选项是否允许显示缩略图。"
+!define MUI_FINISHPAGE_TITLE "JCD 立体缩略图已安装"
+!define MUI_FINISHPAGE_TEXT "打开存放 JCD 文件的文件夹，选择「查看」中的「大图标」或「超大图标」。$\r$\n$\r$\n首次生成时请稍候。若没有缩略图，请打开管理工具，点击「检测与修复」。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\VgThumbnail.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "打开缩略图管理工具"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
@@ -66,6 +66,7 @@ Section "JCD"
     Abort
 fresh:
     IfFileExists "$INSTDIR\VgThumbnail.exe" occupied
+    IfFileExists "$INSTDIR\VgThumbnail-LICENSE.txt" occupied
     IfFileExists "$INSTDIR\VgThumbnail-notices.txt" occupied
     IfFileExists "$INSTDIR\Uninstall.exe" occupied stage
 occupied:
@@ -83,6 +84,8 @@ copy:
     ClearErrors
     File "..\target\VgThumbnail.exe"
     IfErrors failed
+    File /oname=VgThumbnail-LICENSE.txt "..\LICENSE"
+    IfErrors failed
     File /oname=VgThumbnail-notices.txt "..\THIRD-PARTY-NOTICES.txt"
     IfErrors failed
     WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -95,6 +98,7 @@ failed:
     Delete "$INSTDIR\VgThumbnail.exe"
     IfFileExists "$INSTDIR\VgThumbnail.previous" rollback
     Delete "$INSTDIR\Uninstall.exe"
+    Delete "$INSTDIR\VgThumbnail-LICENSE.txt"
     Delete "$INSTDIR\VgThumbnail-notices.txt"
     Goto stop
 rollback:
@@ -109,12 +113,21 @@ locked:
     Abort
 registered:
     Delete "$INSTDIR\VgThumbnail.previous"
+    DetailPrint "正在使用示例模型检测 Windows 缩略图…"
+    ClearErrors
+    ExecWait '"$INSTDIR\VgThumbnail.exe" --diagnose' $2
+    IfErrors checkfailed
+    StrCmp $2 0 checkdone
+checkfailed:
+    DetailPrint "安装已完成，缩略图检测未通过。请打开管理工具的“检测与修复”。"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "安装已完成，但当前账户的缩略图检测未通过。请在管理工具中点击“检测与修复”。" /SD IDOK
+checkdone:
     CreateShortcut "$SMPROGRAMS\VgThumbnail.lnk" "$INSTDIR\VgThumbnail.exe"
     WriteRegStr HKCU "${ARP}" "DisplayName" "${TITLE}"
     WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\VgThumbnail.exe,0"
     WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${ARP}" "Publisher" "VgThumbnail"
-    WriteRegStr HKCU "${ARP}" "DisplayVersion" "0.1.0"
+    WriteRegStr HKCU "${ARP}" "DisplayVersion" "0.1.1"
     WriteRegStr HKCU "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKCU "${ARP}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
     WriteRegDWORD HKCU "${ARP}" "NoModify" 1
@@ -133,6 +146,7 @@ Section "Uninstall"
     ClearErrors
     Delete "$INSTDIR\VgThumbnail.exe"
     IfErrors unfailed
+    Delete "$INSTDIR\VgThumbnail-LICENSE.txt"
     Delete "$INSTDIR\VgThumbnail-notices.txt"
     Delete "$SMPROGRAMS\VgThumbnail.lnk"
     DeleteRegKey HKCU "${ARP}"

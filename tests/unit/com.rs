@@ -44,3 +44,51 @@ fn factory_handles_stream_reinitialization_and_bitmap_lifetime() {
         assert_eq!(DllCanUnloadNow(), S_OK);
     }
 }
+
+#[test]
+fn unknown_size_and_short_reads_do_not_drop_model_bytes() {
+    let sample = crate::support::sample();
+    for hint in [None, Some(0), Some(u64::MAX), Some(8), Some(100_000)] {
+        let mut rest = sample.as_slice();
+        let actual = read_bounded(hint, |buffer| {
+            let n = rest.len().min(7);
+            buffer[..n].copy_from_slice(&rest[..n]);
+            rest = &rest[n..];
+            Ok((n, n < 7))
+        })
+        .unwrap();
+        assert_eq!(actual, sample);
+    }
+}
+
+#[test]
+fn invalid_streams_cannot_bypass_limits() {
+    assert!(read_bounded(Some(MAX_BYTES as u64 + 1), |_| unreachable!()).is_err());
+    assert!(read_bounded(None, |b| Ok((b.len() + 1, false))).is_err());
+    assert!(read_bounded(None, |_| Ok((0, false))).is_err());
+    assert!(read_bounded(None, |_| Ok((17, true))).is_err());
+    assert_eq!(
+        read_bounded(None, |_| Err(E_FAIL.into()))
+            .unwrap_err()
+            .code(),
+        E_FAIL
+    );
+    let mut count = 0;
+    let error = read_bounded(Some(32), |b| {
+        if count == 0 {
+            b[..16].copy_from_slice(crate::support::MAGIC);
+        }
+        count += b.len();
+        Ok((b.len(), false))
+    });
+    assert_eq!(count, MAX_BYTES + 1);
+    assert_eq!(error.unwrap_err().code(), E_INVALIDARG);
+}
+
+#[test]
+fn preview_reports_distinct_file_errors() {
+    assert_eq!(render(&[0; 17], 32).unwrap_err(), PreviewError::Unsupported);
+    assert_eq!(render(&[], MAX_SIDE + 1).unwrap_err(), PreviewError::Limit);
+    assert_eq!(failure(PreviewError::Invalid), HRESULT::from_win32(13));
+    assert_eq!(failure(PreviewError::Empty), HRESULT::from_win32(232));
+}

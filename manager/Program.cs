@@ -6,8 +6,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("VgThumbnail")]
 [assembly: AssemblyDescription("JCD 立体缩略图")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyFileVersion("0.1.1.0")]
 
 namespace VgThumbnail
 {
@@ -18,10 +18,19 @@ namespace VgThumbnail
         {
             try
             {
+                if (args.Length == 2 && (args[0] == "--shell-probe" || args[0] == "--refresh"))
+                    return Diagnostics.ShellProbe(args[1], args[0] == "--refresh");
                 if (args.Length == 1)
                 {
                     switch (args[0])
                     {
+                        case "--repair":
+                        case "--diagnose":
+                            if (args[0] == "--repair") Integration.Change(true);
+                            Diagnostics report = Diagnostics.Run();
+                            using (var writer = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)))
+                                writer.WriteLine(report.Heading + Environment.NewLine + report.Report);
+                            return report.Status;
                         case "--install": Integration.Change(true); return 0;
                         case "--uninstall": Integration.Change(false); return 0;
                         case "--status": return Integration.Current ? 0 : (Integration.Managed ? 2 : 1);

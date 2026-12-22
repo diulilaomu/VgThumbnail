@@ -1,5 +1,5 @@
 //! Stream-only thumbnail handler. Explorer controls isolation and caching.
-use crate::{MAX_BYTES, MAX_SIDE, thumbnail};
+use crate::{MAX_BYTES, MAX_SIDE, PreviewError, render};
 use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -91,34 +91,72 @@ struct Provider {
     bytes: OnceLock<Vec<u8>>,
     _alive: Lifetime,
 }
-fn read_stream(stream: &IStream) -> Result<Vec<u8>> {
-    let mut stat = STATSTG::default();
-    unsafe {
-        stream.Stat(&mut stat, STATFLAG_NONAME)?;
-        if !(17..=MAX_BYTES as u64).contains(&stat.cbSize) {
+// Stat and Seek are optional for some Shell namespace streams. Bound the
+// actual bytes read even when size reporting is missing or inaccurate.
+fn read_bounded(
+    hint: Option<u64>,
+    mut read: impl FnMut(&mut [u8]) -> Result<(usize, bool)>,
+) -> Result<Vec<u8>> {
+    if hint.is_some_and(|v| v > MAX_BYTES as u64 && v != u64::MAX) {
+        return Err(E_INVALIDARG.into());
+    }
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let initial = hint.unwrap_or(0).min(1024 * 1024) as usize;
+    bytes.try_reserve_exact(initial).map_err(|_| E_FAIL)?;
+    loop {
+        let len = (MAX_BYTES - bytes.len() + 1).min(chunk.len());
+        let (n, end) = read(&mut chunk[..len])?;
+        if n > len || n > MAX_BYTES - bytes.len() {
             return Err(E_INVALIDARG.into());
         }
-        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        if bytes.capacity() - bytes.len() < n {
+            let target = (2 * bytes.capacity()).max(bytes.len() + n).min(MAX_BYTES);
+            bytes
+                .try_reserve_exact(target - bytes.len())
+                .map_err(|_| E_FAIL)?;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        if bytes.len() >= 16 && !bytes.starts_with(b"SILKIDEASIGN0100") {
+            return Err(E_INVALIDARG.into());
+        }
+        if end || n == 0 {
+            break;
+        }
     }
-    let mut bytes = Vec::<u8>::new();
-    let size = stat.cbSize as usize;
-    bytes.try_reserve_exact(size).map_err(|_| E_FAIL)?;
-    bytes.resize(size, 0);
-    let mut pos = 0;
-    while pos < size {
-        let mut actual = 0;
-        let len = (size - pos).min(1024 * 1024) as u32;
-        unsafe {
-            stream
-                .Read(bytes[pos..].as_mut_ptr().cast(), len, Some(&mut actual))
-                .ok()?
-        }
-        if actual == 0 || actual > len {
-            return Err(E_FAIL.into());
-        }
-        pos += actual as usize;
+    if bytes.len() < 17 {
+        return Err(E_INVALIDARG.into());
     }
     Ok(bytes)
+}
+fn read_stream(stream: &IStream) -> Result<Vec<u8>> {
+    let mut stat = STATSTG::default();
+    let hint = unsafe { stream.Stat(&mut stat, STATFLAG_NONAME) }
+        .ok()
+        .map(|_| stat.cbSize);
+    let _ = unsafe { stream.Seek(0, STREAM_SEEK_SET, None) };
+    read_bounded(hint, |chunk| {
+        let mut actual = 0;
+        let status = unsafe {
+            stream.Read(
+                chunk.as_mut_ptr().cast(),
+                chunk.len() as u32,
+                Some(&mut actual),
+            )
+        };
+        status.ok()?;
+        Ok((actual as usize, status == S_FALSE))
+    })
+}
+
+// Return useful diagnostics to the manager without exposing model data.
+fn failure(reason: PreviewError) -> HRESULT {
+    match reason {
+        PreviewError::Unsupported => HRESULT::from_win32(50), // ERROR_NOT_SUPPORTED
+        PreviewError::Invalid => HRESULT::from_win32(13),     // ERROR_INVALID_DATA
+        PreviewError::Empty => HRESULT::from_win32(232),      // ERROR_NO_DATA
+        PreviewError::Limit => HRESULT::from_win32(1816),     // ERROR_NOT_ENOUGH_QUOTA
+    }
 }
 impl IInitializeWithStream_Impl for Provider_Impl {
     fn Initialize(&self, stream: Ref<IStream>, _: u32) -> Result<()> {
@@ -144,7 +182,7 @@ impl IThumbnailProvider_Impl for Provider_Impl {
                 *alpha = WTSAT_UNKNOWN;
             }
             let size = (cx as usize).min(MAX_SIDE);
-            let pixels = thumbnail(self.bytes.get().ok_or(E_FAIL)?, size).ok_or(E_FAIL)?;
+            let pixels = render(self.bytes.get().ok_or(E_FAIL)?, size).map_err(failure)?;
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -225,7 +263,7 @@ unsafe extern "system" fn VgPreview(
             return Err(E_INVALIDARG.into());
         }
         unsafe {
-            let image = thumbnail(std::slice::from_raw_parts(data, len), side).ok_or(E_FAIL)?;
+            let image = render(std::slice::from_raw_parts(data, len), side).map_err(failure)?;
             ptr::copy_nonoverlapping(image.as_ptr(), out, image.len());
         }
         Ok(())

@@ -50,3 +50,19 @@ Start-Sleep -Milliseconds 1100
 $updated=Join-Path $out 'updated.png'
 & "$PSScriptRoot/shell.ps1" -InputFile $ring -OutputFile $updated
 if ((Get-FileHash $updated).Hash -ne (Get-FileHash (Join-Path $out 'bands.png')).Hash) { throw "Stale thumbnail after model change." }
+
+# Simulate a stale Windows thumbnail with an unchanged modification time.
+# Force refresh for just this synthetic JCD, then read the cache alone.
+$before = [IO.File]::GetLastWriteTimeUtc($ring)
+[IO.File]::WriteAllBytes($ring,[IO.File]::ReadAllBytes((Join-Path $out '测试 stones.jcd')))
+[IO.File]::SetLastWriteTimeUtc($ring, $before)
+$hash = (Get-FileHash -LiteralPath $ring).Hash
+[VgShellCheck]::Refresh($ring)
+$refreshed = Join-Path $out 'refreshed.png'
+& "$PSScriptRoot/shell.ps1" -InputFile $ring -OutputFile $refreshed -CachedOnly
+if ((Get-FileHash $refreshed).Hash -ne (Get-FileHash (Join-Path $out 'stones.png')).Hash) {
+    throw 'Force refresh did not update the thumbnail cache.'
+}
+if ((Get-FileHash $ring).Hash -ne $hash -or [IO.File]::GetLastWriteTimeUtc($ring) -ne $before) {
+    throw 'Refresh changed the model or its modification time.'
+}

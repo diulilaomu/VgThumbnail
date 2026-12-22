@@ -18,6 +18,34 @@ public static class VgShellCheck {
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
     [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr dc, IntPtr h,int start,int count,[Out] byte[] data,int[] info,uint flags);
 
+    // Force extraction for only the file chosen in the preview window. Windows
+    // owns the cache and the bitmap. We never delete the user's cache database.
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItem {}
+    [ComImport, Guid("F676C15D-596A-4CE2-8234-33996F445DB1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IThumbnailCache {
+        [PreserveSig] int GetThumbnail(IShellItem item, uint size, uint flags,
+            IntPtr bitmap, IntPtr cacheFlags, IntPtr thumbId);
+    }
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern int SHCreateItemFromParsingName(string path, IntPtr ctx, ref Guid id,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItem item);
+
+    public static void Refresh(string path) {
+        var iid = typeof(IShellItem).GUID;
+        IShellItem item;
+        Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item));
+        try {
+            var clsid = new Guid("50EF4544-AC9F-4A8E-B21B-8A26180DB13F");
+            var cache = (IThumbnailCache)Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+            try {
+                const uint forceExtraction = 4;
+                Marshal.ThrowExceptionForHR(cache.GetThumbnail(item, 256, forceExtraction,
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero));
+            } finally { Marshal.ReleaseComObject(cache); }
+        } finally { Marshal.ReleaseComObject(item); }
+    }
+
     public static byte[] Image(string path,int size,bool cache,out int w,out int h) {
         Guid iid=typeof(IImage).GUID;
         IImage item;

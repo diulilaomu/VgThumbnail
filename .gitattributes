@@ -1,4 +1,5 @@
 * text=auto
+LICENSE text eol=lf
 *.png binary
 *.exe binary
 *.md text eol=lf

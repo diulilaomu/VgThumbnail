@@ -15,8 +15,11 @@ namespace VgThumbnail
         static readonly Color Paper = Color.FromArgb(241, 246, 252);
 
         readonly Label state, caption, note, description;
-        readonly Button change, choose;
+        readonly Button change, choose, check;
         readonly PictureBox preview;
+        readonly Button refresh;
+        string currentFile;
+        int? lastRefresh;
         bool busy;
 
         internal Window(string file)
@@ -41,8 +44,17 @@ namespace VgThumbnail
                 logo.Image = new Bitmap(source);
             logo.Disposed += delegate { if (logo.Image != null) logo.Image.Dispose(); };
             Controls.Add(logo);
-            AddText("JCD 立体缩略图", 76, 18, 390, 42, 23, Ink, true);
-            state = AddText("", 504, 23, 156, 31, 14, Ink, true);
+            AddText("JCD 立体缩略图", 76, 18, 300, 42, 23, Ink, true);
+            check = new Button { Bounds = new Rectangle(391, 22, 111, 34), Text = "检测与修复",
+                FlatStyle = FlatStyle.Flat, ForeColor = Accent, BackColor = Paper, Cursor = Cursors.Hand, Font = Face(14, true) };
+            check.FlatAppearance.BorderSize = 0;
+            check.Click += delegate
+            {
+                using (var dialog = new CheckWindow(Icon, lastRefresh)) dialog.ShowDialog(this);
+                UpdateState();
+            };
+            Controls.Add(check);
+            state = AddText("", 506, 23, 154, 31, 14, Ink, true);
             state.TextAlign = ContentAlignment.MiddleRight;
 
             Panel gallery = new Panel { Bounds = new Rectangle(30, 80, 304, 293), BackColor = Paper };
@@ -64,7 +76,13 @@ namespace VgThumbnail
             description.TextAlign = ContentAlignment.TopLeft;
             choose = MakeButton("选择 JCD 文件预览", 218);
             change = MakeButton("", 272);
-            note = AddText("", 362, 323, 310, 48, 13, Muted, false);
+            refresh = new Button { Bounds = new Rectangle(369, 322, 291, 25),
+                Text = "刷新此文件的缩略图", Font = Face(13, true), ForeColor = Accent, Visible = false,
+                BackColor = Paper, Cursor = Cursors.Hand, FlatStyle = FlatStyle.Flat };
+            refresh.FlatAppearance.BorderSize = 0;
+            refresh.Click += delegate { RefreshThumbnail(); };
+            Controls.Add(refresh);
+            note = AddText("", 349, 347, 332, 26, 13, Muted, false);
             note.TextAlign = ContentAlignment.MiddleCenter;
 
             var divider = new Panel { Bounds = new Rectangle(30, 395, 632, 1), BackColor = Edge };
@@ -129,21 +147,23 @@ namespace VgThumbnail
         }
         void UpdateState()
         {
-            bool active = Integration.Active;
+            bool active = Integration.Current;
             bool managed = Integration.Managed;
             bool icons = Integration.IconsOnly;
             state.ForeColor = active && !icons ? Color.FromArgb(12, 126, 90) : Muted;
-            state.Text = active ? (icons ? "●  系统仅显示图标" : "●  已启用") : (managed ? "●  关联已变化" : "○  未安装");
+            state.Text = active ? (icons ? "●  系统仅显示图标" : "●  已启用") : (managed ? "●  待修复" : "○  未启用");
             description.Text = icons ? "请在文件夹选项的“查看”中取消勾选“始终显示图标，从不显示缩略图”。"
                 : active ? "打开存放 JCD 的文件夹，在“查看”中选择“大图标”或“超大图标”。首次加载后可按 F5 刷新。"
-                : managed ? "当前关联或安装文件已变化。请先停用缩略图，再重新启用。"
+                : managed ? "当前账户的缩略图组件或关联不完整。请点击上方“检测与修复”。"
                 : "安装后，在文件夹中选择“大图标”或“超大图标”，就能直接看见模型的立体图。";
             change.Text = managed ? "停用缩略图" : "启用缩略图";
             choose.Top = (managed ? 218 : 272) * ClientSize.Height / 438;
             change.Top = (managed ? 272 : 218) * ClientSize.Height / 438;
             Style(change, !managed);
             Style(choose, managed);
-            note.Text = "也可将 .jcd 文件拖入窗口预览";
+            refresh.Visible = currentFile != null && active && !icons;
+            note.Text = currentFile == null ? "也可将 .jcd 文件拖入窗口预览" :
+                refresh.Visible ? "只刷新所选文件，保留其他缩略图缓存" : "请先点击“检测与修复”";
             AcceptButton = choose;
         }
         void Warn(string message)
@@ -156,11 +176,33 @@ namespace VgThumbnail
             using (var d = new OpenFileDialog { Filter = "JewelCAD 模型 (*.jcd)|*.jcd", Title = "选择要预览的模型" })
                 if (d.ShowDialog(this) == DialogResult.OK) ShowFile(d.FileName);
         }
+        async void RefreshThumbnail()
+        {
+            if (busy || currentFile == null) return;
+            busy = true;
+            check.Enabled = choose.Enabled = change.Enabled = refresh.Enabled = false;
+            note.Text = "正在请求 Windows 重新取图…";
+            try
+            {
+                int hr = await Task.Run(() => Diagnostics.Request(currentFile, true));
+                if (IsDisposed) return;
+                lastRefresh = hr;
+                note.Text = hr == 0 ? "Windows 已重新取图，请返回文件夹按 F5" :
+                    "取图失败 0x" + hr.ToString("X8") + "，请点“检测与修复”";
+            }
+            catch (Exception e) { if (!IsDisposed) Warn(e.Message); }
+            finally
+            {
+                busy = false;
+                if (!IsDisposed) check.Enabled = choose.Enabled = change.Enabled = refresh.Enabled = true;
+            }
+        }
         async void ShowFile(string path)
         {
             if (busy) return;
-            choose.Enabled = change.Enabled = false;
+            check.Enabled = choose.Enabled = change.Enabled = false;
             busy = true;
+            refresh.Visible = false;
             note.Text = "正在生成立体图…";
             try
             {
@@ -169,13 +211,15 @@ namespace VgThumbnail
                 var old = preview.Image;
                 preview.Image = next;
                 if (old != null) old.Dispose();
+                currentFile = Path.GetFullPath(path);
+                lastRefresh = null;
                 caption.Text = Path.GetFileName(path);
             }
             catch (Exception e) { if (!IsDisposed) Warn(e.Message); }
             finally
             {
                 busy = false;
-                if (!IsDisposed) { choose.Enabled = change.Enabled = true; UpdateState(); }
+                if (!IsDisposed) { check.Enabled = choose.Enabled = change.Enabled = true; UpdateState(); }
             }
         }
     }

@@ -20,7 +20,7 @@ try {
     & ./manager/resources.ps1
     New-Item -ItemType Directory -Force -Path dist | Out-Null
     $sources = (Get-ChildItem -Path manager -Filter *.cs -File).FullName
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /utf8output /warnaserror+ /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /resource:target\release\vg_thumbnail.dll,handler /resource:target\demo.png,demo /resource:target\logo-96.png,logo /win32manifest:manager\app.manifest /win32icon:target\app.ico /out:target\VgThumbnail.exe @sources
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /utf8output /warnaserror+ /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /resource:target\release\vg_thumbnail.dll,handler /resource:target\demo.png,demo /resource:target\fixtures\sapphire.jcd,fixture /resource:target\logo-96.png,logo /win32manifest:manager\app.manifest /win32icon:target\app.ico /out:target\VgThumbnail.exe @sources
     if ($LASTEXITCODE) {throw 'Manager build failed.'}
     if ($ManagerOnly) {
         Get-FileHash -LiteralPath target\VgThumbnail.exe

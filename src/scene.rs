@@ -312,14 +312,15 @@ fn cut_depth(parts: &[Part]) -> usize {
         .unwrap_or(0)
 }
 
-pub fn draw(scene: &[Part], side: usize) -> Option<Vec<u8>> {
+pub fn draw(scene: &[Part], side: usize) -> Result<Vec<u8>, crate::PreviewError> {
+    use crate::PreviewError;
     let mut solid = Extent::default();
     let mut lines = Extent::default();
     measure(scene, &mut solid, &mut lines);
-    let (lo, hi) = solid.span.or(lines.span)?;
+    let (lo, hi) = solid.span.or(lines.span).ok_or(PreviewError::Empty)?;
     let span = (hi.0 - lo.0).max(hi.1 - lo.1);
     if !(1e-8..1e9).contains(&span) {
-        return None;
+        return Err(PreviewError::Empty);
     }
     let ss = match side {
         1..=96 => 3,
@@ -350,8 +351,9 @@ pub fn draw(scene: &[Part], side: usize) -> Option<Vec<u8>> {
         .map(|_| Layer::new(w))
         .collect();
     for item in scene {
-        view.paint(item, &mut layer, &mut pool, &mut work)?
+        view.paint(item, &mut layer, &mut pool, &mut work)
+            .ok_or(PreviewError::Limit)?
     }
     drop(pool);
-    layer.finish(side)
+    layer.finish(side).ok_or(PreviewError::Empty)
 }
