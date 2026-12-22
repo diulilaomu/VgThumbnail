@@ -1,0 +1,8 @@
+* text=auto
+*.png binary
+*.exe binary
+*.md text eol=lf
+*.nsi text eol=crlf
+*.rs text eol=lf
+*.cs text eol=lf
+*.ps1 text eol=crlf

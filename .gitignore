@@ -1,0 +1,11 @@
+/target/
+/dist/
+/local/
+/verification/
+*.jcd
+*.bak
+*.pdb
+*.zip
+*.user
+.vs/
+/installed/
