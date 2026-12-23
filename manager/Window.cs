@@ -50,8 +50,10 @@ namespace VgThumbnail
             check.FlatAppearance.BorderSize = 0;
             check.Click += delegate
             {
+                bool hadLegacy = Integration.HasLegacy;
                 using (var dialog = new CheckWindow(Icon, lastRefresh)) dialog.ShowDialog(this);
                 UpdateState();
+                if (hadLegacy && !Integration.HasLegacy) RebuildPending();
             };
             Controls.Add(check);
             state = AddText("", 506, 23, 154, 31, 14, Ink, true);
@@ -80,7 +82,12 @@ namespace VgThumbnail
                 Text = "刷新此文件的缩略图", Font = Face(13, true), ForeColor = Accent, Visible = false,
                 BackColor = Paper, Cursor = Cursors.Hand, FlatStyle = FlatStyle.Flat };
             refresh.FlatAppearance.BorderSize = 0;
-            refresh.Click += delegate { RefreshThumbnail(); };
+            refresh.Click += delegate
+            {
+                if (busy) return;
+                if (currentFile != null && Integration.Current) RefreshThumbnail();
+                else JobWindow.Pick(this, Integration.Current);
+            };
             Controls.Add(refresh);
             note = AddText("", 349, 347, 332, 26, 13, Muted, false);
             note.TextAlign = ContentAlignment.MiddleCenter;
@@ -97,9 +104,20 @@ namespace VgThumbnail
             change.Click += delegate
             {
                 bool enable = !Integration.Managed;
-                if (MessageBox.Show(this, (enable ? "启用" : "停用") + " JCD 缩略图需要管理员权限，并会影响这台电脑上的所有用户。继续吗？",
-                    "系统缩略图", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                try { Integration.RequestChange(enable); }
+                string prompt = enable ? "启用 JCD 缩略图需要管理员权限，会影响这台电脑上的所有用户。继续吗？"
+                    : "将为所有用户停用 JCD 缩略图，并扫描本机固定磁盘，清理当前账户的 JCD 预览。可随时停止扫描。原文件和其他类型的缩略图将保留。继续吗？";
+                if (MessageBox.Show(this, prompt, "系统缩略图", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                try
+                {
+                    Integration.RequestChange(enable);
+                    if (!enable)
+                    {
+                        ClearPreview();
+                        Integration.FinishDisable();
+                        UpdateState();
+                        JobWindow.ShowJob(this, false, null);
+                    }
+                }
                 catch (Exception ex) { Warn(ex.Message); }
                 UpdateState();
             };
@@ -119,7 +137,28 @@ namespace VgThumbnail
                 if (e.Control && e.KeyCode == Keys.O) { e.Handled = true; Open(); }
             };
             FormClosed += delegate { if (preview.Image != null) preview.Image.Dispose(); };
-            Shown += delegate { if (file != null) ShowFile(file); };
+            if (!Integration.Managed) ClearPreview();
+            Shown += delegate
+            {
+                RebuildPending();
+                if (file != null) ShowFile(file);
+            };
+        }
+
+        void RebuildPending()
+        {
+            try { PostInstall.Pending(this, false); }
+            catch (Exception) { Warn("未能自动刷新，请选择“按文件夹生成缩略图”。"); }
+        }
+
+        void ClearPreview()
+        {
+            var old = preview.Image;
+            preview.Image = null;
+            if (old != null) old.Dispose();
+            currentFile = null;
+            lastRefresh = null;
+            caption.Text = "尚未选择模型";
         }
 
         static Font Face(int size, bool bold)
@@ -160,15 +199,17 @@ namespace VgThumbnail
                 : legacy && managed ? "检测到当前账户的旧版用户注册。请点击上方“检测与修复”处理旧版关联。"
                 : active ? "打开存放 JCD 的文件夹，在“查看”中选择“大图标”或“超大图标”。首次加载后可按 F5 刷新。"
                 : managed ? "系统的缩略图组件或关联不完整。请点击上方“检测与修复”。"
-                : "安装后，在文件夹中选择“大图标”或“超大图标”，就能直接看见模型的立体图。";
+                : "已停用。可单独清理共享盘或其他文件夹中的 JCD 预览。手动预览不会写入文件夹缓存。";
             change.Text = managed ? "停用缩略图（管理员）" : "启用缩略图（管理员）";
             choose.Top = (managed ? 218 : 272) * ClientSize.Height / 438;
             change.Top = (managed ? 272 : 218) * ClientSize.Height / 438;
             Style(change, !managed);
             Style(choose, managed);
-            refresh.Visible = currentFile != null && active && !icons;
-            note.Text = currentFile == null ? "也可将 .jcd 文件拖入窗口预览" :
-                refresh.Visible ? "只刷新所选文件，保留其他缩略图缓存" : "请先点击“检测与修复”";
+            refresh.Visible = !managed || (active && !icons);
+            refresh.Text = !managed ? "按文件夹清理 JCD 预览" : currentFile == null ? "按文件夹生成缩略图" : "刷新此文件的缩略图";
+            note.Text = !managed ? "仅清理当前账户的 JCD 缩略图" :
+                !refresh.Visible ? "请先点击“检测与修复”" :
+                currentFile == null ? "也可将 .jcd 文件拖入窗口预览" : "只刷新所选文件，保留其他缩略图缓存";
             AcceptButton = choose;
         }
         void Warn(string message)

@@ -66,3 +66,49 @@ if ((Get-FileHash $refreshed).Hash -ne (Get-FileHash (Join-Path $out 'stones.png
 if ((Get-FileHash $ring).Hash -ne $hash -or [IO.File]::GetLastWriteTimeUtc($ring) -ne $before) {
     throw 'Refresh changed the model or its modification time.'
 }
+
+# Simulate the image cached before ghost filtering. A distant, attached gem
+# changes the framing. Detach it on the synthetic copy only, leaving the cache
+# identity intact, then exercise the very same helper used by the installer.
+function Read-VgShellDigest([string]$Path, [int]$Size, [bool]$Cached) {
+    $w=0
+    $h=0
+    $pixels=[VgShellCheck]::Image($Path,$Size,$Cached,[ref]$w,[ref]$h)
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pixels))
+}
+$manager=Join-Path $env:ProgramFiles 'VgThumbnail/VgThumbnail.exe'
+$clean=Join-Path $out '干净的戒指.jcd'
+$ghost=Join-Path $out '游离宝石.JCD'
+Copy-Item -LiteralPath (Join-Path $project 'target/fixtures/sapphire.jcd') -Destination $clean
+$a=[IO.File]::ReadAllBytes($clean)
+$b=[IO.File]::ReadAllBytes((Join-Path $project 'target/fixtures/stones.jcd'))
+if ($b[16] -ne 58 -or [BitConverter]::ToUInt32($b,17) -ne 99) { throw 'Expected gem fixture.' }
+# Byte 157 is the name length. Translation X is word 12 of the gem matrix.
+$matrix=161+[BitConverter]::ToUInt32($b,157)
+[BitConverter]::GetBytes([float]65.0).CopyTo($b,$matrix+48)
+[byte[]]$copy=$a[0..($a.Length-2)] + $b[16..($matrix+67)] + @(35)
+[IO.File]::WriteAllBytes($ghost,$copy)
+$sizes=32,96,256,512,768,1024
+foreach ($size in $sizes) { Read-VgShellDigest $ghost $size $false | Out-Null }
+$old=Read-VgShellDigest $ghost 256 $true
+$time=[IO.File]::GetLastWriteTimeUtc($ghost)
+# The high word of the first gem's packed state is its signed layer.
+$copy[$a.Length-1+7]=255
+$copy[$a.Length-1+8]=255
+[IO.File]::WriteAllBytes($ghost,$copy)
+[IO.File]::SetLastWriteTimeUtc($ghost,$time)
+$hash=(Get-FileHash -LiteralPath $ghost).Hash
+foreach ($path in $clean,$ghost) {
+    & $manager --refill $path | Out-Null
+    if ($LASTEXITCODE) { throw "Rebuild failed with exit code $LASTEXITCODE." }
+}
+if ((Read-VgShellDigest $ghost 256 $true) -eq $old) { throw 'Old framing still visible.' }
+foreach ($size in $sizes) {
+    if ((Read-VgShellDigest $ghost $size $true) -ne (Read-VgShellDigest $clean $size $true)) {
+        throw "Detached gem changed the cached image at size $size."
+    }
+}
+if ((Get-FileHash -LiteralPath $ghost).Hash -ne $hash -or [IO.File]::GetLastWriteTimeUtc($ghost) -ne $time) {
+    throw 'Rebuild changed the model or its modification time.'
+}
+'PASS: the rebuilt thumbnail matches the clean ring at six cache request sizes.'

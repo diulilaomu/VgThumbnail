@@ -10,12 +10,12 @@ SetCompressor /SOLID zlib
 Name "${TITLE}"
 OutFile "..\dist\VgThumbnail-Setup.exe"
 InstallDir "$PROGRAMFILES64\VgThumbnail"
-BrandingText "VgThumbnail  0.1.2    /    Windows x64"
-VIProductVersion "0.1.2.0"
+BrandingText "VgThumbnail  1.4.0    /    Windows x64"
+VIProductVersion "1.4.0.0"
 VIAddVersionKey "ProductName" "VgThumbnail"
-VIAddVersionKey "ProductVersion" "0.1.2"
+VIAddVersionKey "ProductVersion" "1.4.0"
 VIAddVersionKey "FileDescription" "VgThumbnail JCD 立体缩略图安装程序"
-VIAddVersionKey "FileVersion" "0.1.2.0"
+VIAddVersionKey "FileVersion" "1.4.0.0"
 VIAddVersionKey "LegalCopyright" "VgThumbnail contributors"
 !define MUI_ICON "..\target\app.ico"
 !define MUI_UNICON "..\target\app.ico"
@@ -24,11 +24,11 @@ VIAddVersionKey "LegalCopyright" "VgThumbnail contributors"
 !define MUI_HEADERIMAGE_BITMAP "..\target\header.bmp"
 !define MUI_HEADERIMAGE_UNBITMAP "..\target\header.bmp"
 !define MUI_WELCOMEPAGE_TITLE "安装 JCD 立体缩略图"
-!define MUI_WELCOMEPAGE_TEXT "将为此电脑的所有用户安装 VgThumbnail。需要管理员权限。$\r$\n$\r$\n程序将安装到 $PROGRAMFILES64\VgThumbnail，保留原来的 JCD 双击打开方式。$\r$\n$\r$\n从 0.1.0 或 0.1.1 升级时，建议先在原账户中卸载旧版。"
+!define MUI_WELCOMEPAGE_TEXT "将为此电脑的所有用户安装 VgThumbnail。需要管理员权限。$\r$\n$\r$\n程序将安装到 $PROGRAMFILES64\VgThumbnail，保留原来的 JCD 双击打开方式。$\r$\n$\r$\n安装完成后会扫描本机固定磁盘，按新版算法重新生成当前账户已有的 JCD 缩略图。不修改原文件。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "JCD 立体缩略图已安装"
-!define MUI_FINISHPAGE_TEXT "在资源管理器中选择「大图标」或「超大图标」并按 F5。$\r$\n$\r$\n如仍无图，请在日常使用的账户中打开「开始 → VgThumbnail (x64) → 检测与修复」。如有旧版注册，请按提示清理。"
+!define MUI_FINISHPAGE_TEXT "在资源管理器中选择「大图标」或「超大图标」并按 F5。$\r$\n$\r$\n如果仍无图，请在日常使用的账户中打开「开始 → VgThumbnail (x64) → 检测与修复」。如有旧版注册，请按提示清理。"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -128,11 +128,21 @@ registered:
     WriteRegStr HKLM "${ARP}" "DisplayIcon" "$INSTDIR\VgThumbnail.exe,0"
     WriteRegStr HKLM "${ARP}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKLM "${ARP}" "Publisher" "VgThumbnail"
-    WriteRegStr HKLM "${ARP}" "DisplayVersion" "0.1.2"
+    WriteRegStr HKLM "${ARP}" "DisplayVersion" "1.4.0"
     WriteRegStr HKLM "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKLM "${ARP}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
     WriteRegDWORD HKLM "${ARP}" "NoModify" 1
     WriteRegDWORD HKLM "${ARP}" "NoRepair" 1
+    DetailPrint "正在安排重新生成已有的 JCD 缩略图…"
+    IfSilent refreshQuiet
+    ExecWait '"$INSTDIR\VgThumbnail.exe" --post-install' $2
+    Goto refreshResult
+refreshQuiet:
+    ExecWait '"$INSTDIR\VgThumbnail.exe" --post-install-quiet' $2
+refreshResult:
+    StrCmp $2 0 doneInstalling
+    MessageBox MB_OK|MB_ICONINFORMATION "安装完成。请在日常使用的账户中打开 VgThumbnail (x64) 以重建已有的 JCD 缩略图。" /SD IDOK
+doneInstalling:
 SectionEnd
 
 Section "Uninstall"

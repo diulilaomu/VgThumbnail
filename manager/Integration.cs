@@ -33,7 +33,7 @@ namespace VgThumbnail
                 return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
         }
 
-        static bool Matches()
+        internal static bool Matches()
         {
             return File.Exists(Library) && new FileInfo(Library).Length == Image.Length &&
                    Digest(File.ReadAllBytes(Library)) == Digest(Image);
@@ -195,7 +195,23 @@ namespace VgThumbnail
             NotifyChanged();
         }
 
-        static string ProtectedManager()
+        internal static bool IsEffectiveProvider()
+        {
+            string id;
+            if (VgShellCheck.Handler(".jcd", out id) != 0 || !String.Equals(id, Id, StringComparison.OrdinalIgnoreCase)) return false;
+            using (var key = Registry.ClassesRoot.OpenSubKey(@"CLSID\" + Id + @"\InprocServer32"))
+                return key != null && String.Equals(key.GetValue("") as string, Payload.Library, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static void FinishDisable()
+        {
+            // This is the initiating user's session, not a credential provider's account.
+            if (Machine.Managed) throw new InvalidOperationException("仍有系统注册，请先停用缩略图。");
+            if (OldUser.Managed) OldUser.Uninstall();
+            NotifyChanged();
+        }
+
+        internal static string ProtectedManager()
         {
             var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VgThumbnail");
             string exe = Path.Combine(directory, "VgThumbnail.exe");
@@ -213,7 +229,7 @@ namespace VgThumbnail
         {
             string exe = ProtectedManager();
             if (Administrator) { Change(enable); return; }
-            var start = new System.Diagnostics.ProcessStartInfo(exe, enable ? "--install" : "--disable")
+            var start = new System.Diagnostics.ProcessStartInfo(exe, enable ? "--install" : "--disable-registration")
             {
                 Verb = "runas", UseShellExecute = true, WorkingDirectory = Environment.SystemDirectory
             };

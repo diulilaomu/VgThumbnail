@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 // SIIGBF_THUMBNAILONLY rejects an ordinary file icon. Optional
 // SIIGBF_INCACHEONLY tests the cached path independently.
@@ -31,19 +32,86 @@ public static class VgShellCheck {
     static extern int SHCreateItemFromParsingName(string path, IntPtr ctx, ref Guid id,
         [MarshalAs(UnmanagedType.Interface)] out IShellItem item);
 
-    public static void Refresh(string path) {
-        var iid = typeof(IShellItem).GUID;
-        IShellItem item;
-        Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item));
-        try {
+    [DllImport("shlwapi.dll", CharSet=CharSet.Unicode)]
+    static extern int AssocQueryString(uint flags, uint query, string extension, string extra, StringBuilder value, ref uint count);
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+    static extern void SHChangeNotify(uint eventId, uint flags, string path, IntPtr other);
+
+    public static int Handler(string extension, out string id) {
+        var value = new StringBuilder(128);
+        uint count = (uint)value.Capacity;
+        int hr = AssocQueryString(0, 16, extension, "{E357FCCD-A995-4576-B01F-234630154E96}", value, ref count);
+        id = value.ToString();
+        return hr;
+    }
+
+    public static int OpenFactory(string path) {
+        Guid iid = typeof(IImage).GUID;
+        IImage item;
+        int hr = SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
+        if (item != null) Marshal.ReleaseComObject(item);
+        return hr;
+    }
+    public static void Updated(string path) { SHChangeNotify(0x2000, 5, path, IntPtr.Zero); }
+
+    public const uint Force = 4;
+    public const uint InWorker = 0x100;
+    public const uint SeparateHost = 0x400;
+    public const int NotCached = unchecked((int)0x80030002);
+    public const int NoAssociation = unchecked((int)0x80070483);
+
+    public sealed class CacheSession : IDisposable {
+        IThumbnailCache cache;
+        public CacheSession() {
             var clsid = new Guid("50EF4544-AC9F-4A8E-B21B-8A26180DB13F");
-            var cache = (IThumbnailCache)Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+            cache = (IThumbnailCache)Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+        }
+        public void Dispose() {
+            if (cache != null) { Marshal.ReleaseComObject(cache); cache = null; }
+        }
+        static IShellItem Item(string path) {
+            var iid = typeof(IShellItem).GUID;
+            IShellItem item;
+            Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item));
+            return item;
+        }
+        int Get(IShellItem item, uint size, uint flags) {
+            return cache.GetThumbnail(item, size, flags, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        }
+        public int Extract(string path, uint size, uint flags) {
+            var item = Item(path);
+            try { return Get(item, size, flags); }
+            finally { Marshal.ReleaseComObject(item); }
+        }
+
+        // Call only after unregistering the provider. An extraction failure
+        // is expected. It is the subsequent cache-only read that matters.
+        public bool Discard(string path) {
+            var item = Item(path);
             try {
-                const uint forceExtraction = 4;
-                Marshal.ThrowExceptionForHR(cache.GetThumbnail(item, 256, forceExtraction,
-                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero));
-            } finally { Marshal.ReleaseComObject(cache); }
-        } finally { Marshal.ReleaseComObject(item); }
+                bool found = false;
+                foreach (uint size in Sizes) {
+                    int before = Get(item, size, 1); // WTS_INCACHEONLY
+                    if (before == NotCached) continue;
+                    Marshal.ThrowExceptionForHR(before);
+                    found = true;
+                    Get(item, size, Force);
+                    int after = Get(item, size, 1);
+                    if (after != NotCached) {
+                        Marshal.ThrowExceptionForHR(after);
+                        throw new InvalidOperationException("Windows 仍返回缓存图像。");
+                    }
+                }
+                if (found) Updated(path); // SHCNE_UPDATEITEM / SHCNF_PATHW
+                return found;
+            } finally { Marshal.ReleaseComObject(item); }
+        }
+        static readonly uint[] Sizes = { 16, 32, 48, 96, 256, 768, 1024 };
+    }
+
+    public static void Refresh(string path) {
+        using (var session = new CacheSession())
+            Marshal.ThrowExceptionForHR(session.Extract(path, 256, Force));
     }
 
     public static byte[] Image(string path,int size,bool cache,out int w,out int h) {

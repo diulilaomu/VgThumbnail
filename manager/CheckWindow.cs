@@ -49,7 +49,11 @@ namespace VgThumbnail
             };
             action.Click += delegate
             {
-                if (last != null && last.Status == 14)
+                if (last != null && last.CanFill)
+                {
+                    JobWindow.Pick(this, true);
+                }
+                else if (last != null && last.Status == 14)
                 {
                     if (MessageBox.Show(this, "是否让 Windows 显示缩略图？此设置影响当前用户的所有文件类型。",
                         "文件夹设置", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
@@ -98,7 +102,7 @@ namespace VgThumbnail
                         (lastRefresh.Value == 0 ? "成功" : "失败  0x" + lastRefresh.Value.ToString("X8")));
                 details.Select(0, 0);
                 details.ScrollToCaret();
-                action.Text = result.Status == 14 ? "开启系统缩略图" :
+                action.Text = result.CanFill ? "按文件夹生成" : result.Status == 14 ? "开启系统缩略图" :
                     result.Status == 17 ? "清理旧版关联" : result.CanRepair ? "管理员修复" : "重新检测";
             }
             catch (Exception ex)

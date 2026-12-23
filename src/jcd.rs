@@ -29,6 +29,8 @@ fn float(b: &[u8]) -> f32 {
 pub struct Part<'a> {
     pub name: &'a [u8],
     pub shape: Shape<'a>,
+    pub(crate) cluster: Option<usize>,
+    has_clipboard: bool,
 }
 pub enum Shape<'a> {
     Line(Points<'a>, [u32; 4]),
@@ -42,6 +44,7 @@ pub enum Shape<'a> {
 struct Reader<'a> {
     rest: &'a [u8],
     remaining: usize,
+    ghosts: crate::ghost::Filter<'a>,
 }
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
@@ -72,19 +75,27 @@ impl<'a> Reader<'a> {
         }
         Some(p)
     }
-    fn part(&mut self, depth: usize, first_in_cut: bool) -> Option<Part<'a>> {
+    fn part(&mut self, depth: usize, first_in_cut: bool, parent: Option<i16>) -> Option<Part<'a>> {
         if depth > 48 {
             return None;
         }
         self.remaining = self.remaining.checked_sub(1)?;
         let id = self.next()?;
-        let mut state = self.next()? as i16;
+        let packed = self.next()?;
+        let mut layer = (packed >> 16) as i16;
+        let mut state = packed as i16;
         if first_in_cut && state < 0 {
-            state += 99
+            // A saved difference base encodes -99 in the low word and
+            // restores a zero layer when loaded, even on sign extension.
+            state += 99;
+            layer = 0;
         }
         self.take(64)?;
         let flags = self.next()?;
-        self.take(64)?;
+        let placement = self.words::<16>()?.map(f32::from_bits);
+        let clipboard = state & 4 != 0;
+        let mut has_clipboard = clipboard;
+        let mut cluster = None;
         let len = self.next()?;
         let name = self.array(len, 1)?;
         let mut shape = match id {
@@ -109,11 +120,15 @@ impl<'a> Reader<'a> {
                             self.array(pairs, 8)?;
                         }
                         // Some empty metadata carriers have no drawable grid.
-                        if v[0] < 2 || v[1] < 2 {
+                        if count == 0 || v[0] < 2 || v[1] < 2 {
                             Shape::Empty
                         } else if v[0].checked_mul(v[1])? != count {
                             return None;
                         } else {
+                            if !clipboard {
+                                cluster =
+                                    self.ghosts.record(layer, points, [v[0], v[1]], &placement);
+                            }
                             Shape::Sheet(points, v)
                         }
                     }
@@ -154,8 +169,12 @@ impl<'a> Reader<'a> {
                         loop {
                             match self.byte()? {
                                 b':' => {
-                                    let item =
-                                        self.part(depth + 1, mode == 4 && items.is_empty())?;
+                                    let item = self.part(
+                                        depth + 1,
+                                        mode == 4 && items.is_empty(),
+                                        Some(layer),
+                                    )?;
+                                    has_clipboard |= item.has_clipboard;
                                     items.push(item);
                                 }
                                 b'%' | 0xff => break,
@@ -173,11 +192,26 @@ impl<'a> Reader<'a> {
             }
             _ => return None,
         };
+        // A negative layer belongs to the signed high word, not to the
+        // visibility bits. Never remove a whole group holding clipboard state.
+        let detached = !clipboard
+            && match id {
+                2 | 99 => layer < 0,
+                3 => layer < 0 || parent.is_some_and(|l| l < 0 && l != -999),
+                32 => depth == 0 && layer < 0 && !has_clipboard,
+                _ => false,
+            };
         // Keep empty group slots so hiding the base never promotes a cutter.
-        if !matches!(state, 0 | 1) || flags & 0x400 != 0 || name.starts_with(b"image_") {
+        if detached || !matches!(state, 0 | 1) || flags & 0x400 != 0 || name.starts_with(b"image_")
+        {
             shape = Shape::Empty
         }
-        Some(Part { name, shape })
+        Some(Part {
+            name,
+            shape,
+            cluster,
+            has_clipboard,
+        })
     }
 }
 fn float_ok(bits: u32) -> bool {
@@ -191,12 +225,16 @@ pub fn read(data: &[u8]) -> Option<Vec<Part<'_>>> {
     let mut r = Reader {
         rest: data.strip_prefix(b"SILKIDEASIGN0100")?,
         remaining: 120_000,
+        ghosts: Default::default(),
     };
     let mut roots = vec![];
     loop {
         match r.byte()? {
-            b':' | b'%' => roots.push(r.part(0, false)?),
-            b'#' | 0xff if r.rest.is_empty() => return Some(roots),
+            b':' | b'%' => roots.push(r.part(0, false, None)?),
+            b'#' | 0xff if r.rest.is_empty() => {
+                r.ghosts.finish(&mut roots);
+                return Some(roots);
+            }
             _ => return None,
         }
     }

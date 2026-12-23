@@ -6,35 +6,72 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("VgThumbnail")]
 [assembly: AssemblyDescription("JCD 立体缩略图")]
-[assembly: AssemblyVersion("0.1.2.0")]
-[assembly: AssemblyFileVersion("0.1.2.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace VgThumbnail
 {
     static class Program
     {
+        static int Batch(bool generate, string folder)
+        {
+            var job = new ThumbnailJob(generate, folder);
+            job.Run();
+            using (var writer = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)))
+                writer.WriteLine(job.Summary);
+            return job.Error != null ? 3 : job.Failed == 0 ? 0 : 2;
+        }
         [STAThread]
         static int Main(string[] args)
         {
             try
             {
-                if (args.Length == 2 && (args[0] == "--shell-probe" || args[0] == "--refresh"))
-                    return Diagnostics.ShellProbe(args[1], args[0] == "--refresh");
+                if (args.Length == 2)
+                {
+                    switch (args[0])
+                    {
+                        case "--prepare-folder": return Batch(true, args[1]);
+                        case "--clear-folder": return Batch(false, args[1]);
+                        case "--shell-probe":
+                        case "--refresh":
+                        case "--refill":
+                        case "--open-factory":
+                        case "--probe-default":
+                        case "--probe-host":
+                        case "--probe-local":
+                        case "--control-png":
+                            return Diagnostics.ShellProbe(args[1], args[0]);
+                    }
+                }
                 if (args.Length == 1)
                 {
                     switch (args[0])
                     {
+                        case "--post-install":
+                        case "--post-install-quiet":
+                            PostInstall.Schedule(args[0] == "--post-install-quiet");
+                            return 0;
+                        case "--pending":
+                        case "--pending-quiet":
+                            Application.EnableVisualStyles();
+                            Application.SetCompatibleTextRenderingDefault(false);
+                            return PostInstall.Pending(null, args[0] == "--pending-quiet");
                         case "--probe-provider": return MachineSupport.Probe(false);
                         case "--probe-cache": return MachineSupport.Probe(true);
                         case "--repair":
                         case "--diagnose":
+                        case "--diagnose-full":
                             if (args[0] == "--repair") Integration.Change(true);
-                            Diagnostics report = Diagnostics.Run();
+                            Diagnostics report = Diagnostics.Run(args[0] == "--diagnose-full");
                             using (var writer = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)))
                                 writer.WriteLine(report.Heading + Environment.NewLine + report.Report);
                             return report.Status;
                         case "--install": Integration.Change(true); return 0;
-                        case "--disable": Integration.Change(false); return 0;
+                        case "--disable-registration": Integration.Change(false); return 0;
+                        case "--disable":
+                            Integration.Change(false);
+                            Integration.FinishDisable();
+                            return Batch(false, null);
                         case "--uninstall": Integration.Change(false, true); return 0;
                         case "--status": return Integration.Current ? 0 : (Integration.Managed ? 2 : 1);
                     }

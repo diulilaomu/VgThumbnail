@@ -1,5 +1,6 @@
 //! Offline JCD thumbnails. All rendering is in memory.
 mod color;
+mod ghost;
 mod jcd;
 mod math;
 mod raster;

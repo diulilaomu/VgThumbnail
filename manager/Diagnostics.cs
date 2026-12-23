@@ -38,17 +38,44 @@ namespace VgThumbnail
                 return k != null && k.GetValue(Integration.Id, null, RegistryValueOptions.DoNotExpandEnvironmentNames) != null;
         }
 
-        internal static int ShellProbe(string path, bool refresh)
+        internal static bool Restricted
+        {
+            get { return Restriction("DisableThumbnails") || Blocked(Registry.CurrentUser) || Blocked(Registry.LocalMachine); }
+        }
+
+        internal static bool MayGenerate()
+        {
+            return Integration.Current && !Integration.HasLegacy && !Restricted &&
+                Integration.IsEffectiveProvider() && Payload.Matches();
+        }
+
+        // The diagnostic probes use fresh filenames so the result never comes
+        // from a previous probe. Never switch off isolation in Explorer.
+        internal static int ShellProbe(string path, string operation)
         {
             // Run in an STA helper so a stalled Shell provider cannot hang
             // the UI, the installer or another Explorer window.
             try
             {
-                if (!String.Equals(Path.GetExtension(path), ".jcd", StringComparison.OrdinalIgnoreCase)) return 64;
-                if (refresh) VgShellCheck.Refresh(path);
+                bool png = operation == "--control-png";
+                if (!String.Equals(Path.GetExtension(path), png ? ".png" : ".jcd", StringComparison.OrdinalIgnoreCase)) return 64;
+                if (operation == "--open-factory") return VgShellCheck.OpenFactory(path);
+                if (operation == "--refresh" || operation == "--refill") return Fill(path, operation == "--refill");
+                bool testCache = operation == "--probe-default" || operation == "--probe-host" || operation == "--probe-local";
+                if (testCache)
+                {
+                    if (!MayGenerate()) return 5;
+                    uint mode = operation == "--probe-local" ? VgShellCheck.InWorker :
+                        operation == "--probe-host" ? VgShellCheck.SeparateHost : 0;
+                    using (var cache = new VgShellCheck.CacheSession())
+                    {
+                        int hr = cache.Extract(path, 256, VgShellCheck.Force | mode);
+                        if (hr != 0) return hr;
+                    }
+                }
                 int width, height;
-                byte[] bgra = VgShellCheck.Image(path, 256, false, out width, out height);
-                if (refresh) return 0; // Real models may fill the frame or have very thin lines.
+                byte[] bgra = VgShellCheck.Image(path, 256, testCache, out width, out height);
+                if (png) return 0;
                 int visible = 0;
                 for (int i = 3; i < bgra.Length; i += 4)
                     if (bgra[i] > 40) visible++;
@@ -57,9 +84,33 @@ namespace VgThumbnail
             catch (Exception ex) { return ex.GetBaseException().HResult; }
         }
 
-        static int CheckWindows(byte[] sample)
+        // Used in a disposable helper, only for the verified VgThumbnail
+        // handler. A working cache-only read is required after extraction.
+        static int Fill(string path, bool rebuild)
         {
-            string path = Path.Combine(Path.GetTempPath(), "VgThumbnail-" + Guid.NewGuid().ToString("N") + ".jcd");
+            if (!MayGenerate()) return 5;
+            using (var cache = new VgShellCheck.CacheSession())
+            {
+                // A new host cannot retain the previous version's loaded DLL.
+                int hr = cache.Extract(path, 256, VgShellCheck.Force | (rebuild ? VgShellCheck.SeparateHost : 0));
+                if (rebuild && hr == unchecked((int)0x80070057)) hr = cache.Extract(path, 256, VgShellCheck.Force);
+                if (hr == ClassNotRegistered || hr == unchecked((int)0x8004B202))
+                {
+                    if (!rebuild) hr = cache.Extract(path, 256, VgShellCheck.Force | VgShellCheck.SeparateHost);
+                    if (hr != 0 && hr != unchecked((int)0x8004B206) && hr != unchecked((int)0x80070005))
+                        hr = cache.Extract(path, 256, VgShellCheck.Force | VgShellCheck.InWorker);
+                }
+                if (hr != 0) return hr;
+                int w, h;
+                VgShellCheck.Image(path, 256, true, out w, out h);
+                VgShellCheck.Updated(path);
+                return 0;
+            }
+        }
+
+        static int CheckWindows(byte[] sample, string operation = "--shell-probe")
+        {
+            string path = Path.Combine(Path.GetTempPath(), "VgThumbnail-" + Guid.NewGuid().ToString("N") + (operation == "--control-png" ? ".png" : ".jcd"));
             bool created = false;
             try
             {
@@ -68,7 +119,7 @@ namespace VgThumbnail
                     created = true;
                     temp.Write(sample, 0, sample.Length);
                 }
-                return Request(path, false);
+                return Worker(operation + " \"" + path + "\"");
             }
             finally
             {
@@ -80,10 +131,10 @@ namespace VgThumbnail
 
         // Bound both a test of a new synthetic file and a user-requested
         // refresh of an existing JCD, including slow network files.
-        internal static int Request(string path, bool refresh)
+        internal static int Request(string path, bool refresh, bool rebuild = false)
         {
             if (path.IndexOf('"') != -1) return 64;
-            var args = (refresh ? "--refresh" : "--shell-probe") + " \"" + Path.GetFullPath(path) + "\"";
+            var args = (rebuild ? "--refill" : refresh ? "--refresh" : "--shell-probe") + " \"" + Path.GetFullPath(path) + "\"";
             return Worker(args);
         }
 
@@ -125,7 +176,7 @@ namespace VgThumbnail
 
         static string Outcome(int hr) { return hr == 0 ? "成功" : "失败  " + Code(hr); }
 
-        internal static Diagnostics Run()
+        internal static Diagnostics Run(bool extended = false)
         {
             var result = new Diagnostics();
             var text = new StringBuilder();
@@ -161,7 +212,7 @@ namespace VgThumbnail
                 catch (Exception e) { shell = e.GetBaseException().HResult; }
                 text.AppendLine("Windows 取图    " + Outcome(shell));
                 int provider = 0, cache = 0;
-                if (shell != 0 && !result.Policy)
+                if ((shell != 0 || extended) && !result.Policy)
                 {
                     cache = Worker("--probe-cache");
                     text.AppendLine("系统缓存 COM   " + Outcome(cache));
@@ -182,10 +233,13 @@ namespace VgThumbnail
                     result.Set(17, "检测到旧版用户注册", "请先卸载当前账户的 0.1.0 或 0.1.1，或点击“清理旧版关联”移除旧版注册。此操作保留系统版和原文件。");
                 else if (result.IconsOnly)
                     result.Set(14, "Windows 仅显示图标", "在文件夹选项的“查看”中取消“始终显示图标，从不显示缩略图”，然后刷新文件夹。");
-                else if (shell != 0)
+                else if (shell != 0 && (provider != 0 || cache != 0 || shell != ClassNotRegistered))
                     result.ShellError(shell, provider, cache);
+                else if (shell == ClassNotRegistered)
+                    result.ExamineShell(text, bytes, true);
                 else result.Set(0, "本地渲染和系统取图正常", network ? "系统策略限制了共享盘缩略图，请在本地文件夹查看。"
                         : "打开“大图标”视图并按 F5。若仍无图，把 JCD 拖入管理窗口，点击“刷新此文件的缩略图”。");
+                if (extended && result.Status == 0) result.ExamineShell(text, bytes, false);
             }
             catch (Exception e)
             {
@@ -194,6 +248,47 @@ namespace VgThumbnail
             }
             result.Report = text.AppendLine().Append(result.Advice).ToString();
             return result;
+        }
+
+        internal bool CanFill { get { return Status == 21 || Status == 22; } }
+
+        void ExamineShell(StringBuilder text, byte[] sample, bool classify)
+        {
+            string id;
+            int assoc = VgShellCheck.Handler(".jcd", out id);
+            bool ours = Integration.IsEffectiveProvider();
+            text.AppendLine("实际处理程序    " + (assoc != 0 ? Code(assoc) : ours ? "VgThumbnail" : "被其他注册覆盖"));
+            int factory = CheckWindows(sample, "--open-factory");
+            int png = CheckWindows(Fixture("demo"), "--control-png");
+            text.AppendLine("创建文件图像接口  " + Outcome(factory));
+            text.AppendLine("PNG 对照取图    " + Outcome(png));
+            if (!ours)
+            {
+                if (classify) Set(23, "Windows 使用的关联不匹配",
+                    "请检查当前账户的 .jcd 缩略图程序和默认应用关联。已保留其他程序的设置。");
+                return;
+            }
+            int standard = CheckWindows(sample, "--probe-default");
+            int isolated = CheckWindows(sample, "--probe-host");
+            int local = CheckWindows(sample, "--probe-local");
+            text.AppendLine("默认宿主取图    " + Outcome(standard));
+            text.AppendLine("独立宿主取图    " + Outcome(isolated));
+            text.AppendLine("工具进程取图    " + Outcome(local));
+            if (classify) ClassifyExtraction(factory, png, standard, isolated, local);
+        }
+
+        internal void ClassifyExtraction(int factory, int png, int standard, int isolated, int local)
+        {
+            if (standard == 0)
+                Set(21, "系统取图失败，可预先生成", "Windows 缓存接口可以取图。点击“按文件夹生成”后，回到文件夹按 F5。");
+            else if ((standard == ClassNotRegistered || standard == unchecked((int)0x8004B202)) &&
+                     (isolated == 0 || (local == 0 && isolated != unchecked((int)0x8004B206) && isolated != unchecked((int)0x80070005))))
+                Set(22, "默认宿主失败，兼容取图成功",
+                    "可点击“按文件夹生成”预先写入选定目录的 JCD 缩略图。新增或修改模型后可再次生成。");
+            else if (factory != 0 || png != 0)
+                Set(24, "Windows 图像接口异常", "请联系管理员检查系统图像接口和缩略图宿主。建议同时检查资源管理器里的 PNG 预览。");
+            else
+                Set(20, "Windows 仍无法提取 JCD 缩略图", "请复制检测结果，包括三种取图测试的错误码，以便核对 Windows 宿主和文件关联。");
         }
 
         internal void ShellError(int shell, int provider, int cache)
@@ -217,9 +312,9 @@ namespace VgThumbnail
 
         internal bool CanRepair { get { return Status == 11 || Status == 13 || Status == 15 || Status == 19; } }
 
-        static byte[] Fixture()
+        static byte[] Fixture(string name = "fixture")
         {
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("fixture"))
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
             using (var buffer = new MemoryStream())
             {
                 stream.CopyTo(buffer);
